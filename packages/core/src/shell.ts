@@ -904,14 +904,15 @@ const layer = () =>
           // its own, so a result never reads much more than the byte limit however long the output is.
           const headSize = Math.min(size, Math.ceil(maxBytes / 2))
           const tailStart = size - Math.min(size, Math.floor(maxBytes / 2))
-          // One byte more on each side: after the start to cut on a whole character, before the end to tell whether
-          // it starts a line.
+          // One byte more on each side: after the start to cut on a whole character and to see a line break there,
+          // before the end to tell whether it starts a line.
           const headWindow = yield* readRange(info.file, 0, headSize + 1)
           const tailWindow = yield* readRange(info.file, Math.max(0, tailStart - 1), size - Math.max(0, tailStart - 1))
           const lineStart = tailStart === 0 || tailWindow[0] === 10
           const end = TextBoundary.utf8Tail(tailWindow, size - tailStart)
+          // A line break just past the start belongs to it, so its last line counts as whole.
           const head = firstLines(
-            TextBoundary.utf8Head(headWindow, headSize),
+            TextBoundary.utf8Head(headWindow, headSize + (headWindow[headSize] === 10 ? 1 : 0)),
             Math.ceil(maxLines / 2),
             headSize === size,
           )
