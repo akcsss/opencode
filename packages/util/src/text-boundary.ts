@@ -2,9 +2,9 @@ export * as TextBoundary from "./text-boundary.js"
 
 /**
  * Clip text to a budget without ending or starting on half a character. `head` and `tail` count UTF-16 code units,
- * like `.length`; `utf8Tail` counts bytes of UTF-8 output that has not been decoded yet. The result can be shorter
- * than the budget by the part of the character at the cut, and `head("😀", 1)` is empty. Boundaries are code points,
- * not graphemes, and malformed input is kept as it is everywhere except at the cut.
+ * like `.length`; `utf8Head` and `utf8Tail` count bytes of UTF-8 output that has not been decoded yet. The result
+ * can be shorter than the budget by the part of the character at the cut, and `head("😀", 1)` is empty. Boundaries are
+ * code points, not graphemes, and malformed input is kept as it is everywhere except at the cut.
  */
 
 /** The first `limit` code units of `text`, without a high surrogate whose pair the limit cut off. */
@@ -20,6 +20,15 @@ export function tail(text: string, limit: number) {
   const start = text.length - limit
   const code = text.charCodeAt(start)
   return text.slice(code >= 0xdc00 && code <= 0xdfff ? start + 1 : start)
+}
+
+/** The first `limit` bytes of `bytes`, decoded, after dropping the start of a character the limit cut off. */
+export function utf8Head(bytes: Uint8Array, limit: number) {
+  if (bytes.length <= limit) return decoder.decode(bytes)
+  const floor = Math.max(0, limit - 3)
+  let end = limit
+  while (end > floor && (bytes[end] & 0xc0) === 0x80) end--
+  return decoder.decode(bytes.subarray(0, end))
 }
 
 /** The last `limit` bytes of `bytes`, decoded, after skipping up to 3 continuation bytes of a cut character. */

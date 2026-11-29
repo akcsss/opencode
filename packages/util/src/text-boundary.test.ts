@@ -19,13 +19,17 @@ describe("TextBoundary", () => {
     }
   })
 
-  test.each(samples)("every UTF-8 tail of %j keeps whole characters within the limit", (text) => {
+  test.each(samples)("every UTF-8 head and tail of %j keeps whole characters within the limit", (text) => {
     const bytes = encoder.encode(text)
     for (let limit = 0; limit <= bytes.length + 1; limit++) {
+      const head = TextBoundary.utf8Head(bytes, limit)
       const tail = TextBoundary.utf8Tail(bytes, limit)
+      expect(text.startsWith(head)).toBe(true)
       expect(text.endsWith(tail)).toBe(true)
-      expect(encoder.encode(tail).length).toBeLessThanOrEqual(limit)
-      expect(encoder.encode(tail).length).toBeGreaterThanOrEqual(Math.min(limit, bytes.length) - 3)
+      for (const part of [head, tail]) {
+        expect(encoder.encode(part).length).toBeLessThanOrEqual(limit)
+        expect(encoder.encode(part).length).toBeGreaterThanOrEqual(Math.min(limit, bytes.length) - 3)
+      }
     }
   })
 
