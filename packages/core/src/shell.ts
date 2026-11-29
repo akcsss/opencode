@@ -24,7 +24,6 @@ import { AppProcess } from "@opencode/util/process"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
-import { TextBoundary } from "@opencode/util/text-boundary"
 import { Bus } from "./bus.js"
 import { Environment } from "./environment/index.js"
 import { FileRetention } from "./file-retention.js"
@@ -882,61 +881,58 @@ const layer = () =>
           const maxBytes = limits?.max_bytes ?? ToolOutput.MAX_BYTES
           const command = yield* require(info.id)
           const size = yield* sizeOf(command)
-          const newlines =
-            command.kind === "spawned"
-              ? command.newlines
-              : (command.outputLines ?? (yield* countNewlines(info.file, size)))
+          const running = command.info.status === "running"
+          // Output within the byte limit is read once; longer output only at its two ends.
+          const whole = size <= maxBytes ? yield* readRange(info.file, 0, size) : undefined
           // After a write error the host kept running the command, but its file stopped early.
           const stoppedEarly =
             command.kind === "host" && command.outputError
               ? `\n\n[output file ${info.file} stopped early: ${command.outputError}]`
               : ""
           const killed = command.killed ? { killed: command.killed } : {}
-          if (size <= maxBytes) {
-            const text = TextBoundary.utf8Head(yield* readRange(info.file, 0, size), size)
-            if (newlinesIn(text) + (text.endsWith("\n") ? 0 : 1) <= maxLines) {
-              // One blank line before the notice, whether or not the output ended with a newline.
-              const shown = stoppedEarly && text.endsWith("\n") ? text.slice(0, -1) : text
-              return { output: `${shown || "(no output)"}${stoppedEarly}`, truncated: false, ...killed }
-            }
+          if (whole && newlinesIn(whole) + (whole.at(-1) === 10 || whole.length === 0 ? 0 : 1) <= maxLines) {
+            // A running command can stop mid-character; the rest of it is still to come.
+            const text = whole.toString("utf8", 0, splitCharacter(whole, whole.length, running)?.start ?? whole.length)
+            // One blank line before the notice, whether or not the output ended with a newline.
+            const shown = stoppedEarly && text.endsWith("\n") ? text.slice(0, -1) : text
+            return { output: `${shown || "(no output)"}${stoppedEarly}`, truncated: false, ...killed }
           }
-          // Keep the start and the end, each up to half of both limits, with a note between them. Each end is read on
-          // its own, so a result never reads much more than the byte limit however long the output is.
+          const newlines =
+            command.kind === "spawned"
+              ? command.newlines
+              : (command.outputLines ?? (whole ? newlinesIn(whole) : yield* countNewlines(info.file, size)))
+          // Keep the start and the end, each up to half of both limits, with a note between them. Each end is read
+          // with up to 3 bytes more, to cut on whole characters and see the line breaks next to the cut.
           const headSize = Math.min(size, Math.ceil(maxBytes / 2))
-          const tailStart = size - Math.min(size, Math.floor(maxBytes / 2))
-          // One byte more on each side: after the start to cut on a whole character and to see a line break there,
-          // before the end to tell whether it starts a line.
-          const headWindow = yield* readRange(info.file, 0, headSize + 1)
-          const tailWindow = yield* readRange(info.file, Math.max(0, tailStart - 1), size - Math.max(0, tailStart - 1))
-          const lineStart = tailStart === 0 || tailWindow[0] === 10
-          const end = TextBoundary.utf8Tail(tailWindow, size - tailStart)
-          // A line break just past the start belongs to it, so its last line counts as whole.
-          const head = firstLines(
-            TextBoundary.utf8Head(headWindow, headSize + (headWindow[headSize] === 10 ? 1 : 0)),
-            Math.ceil(maxLines / 2),
-            headSize === size,
-          )
-          const tail = lastLines(end, Math.floor(maxLines / 2), lineStart)
-          const cut = Math.max(0, size - Buffer.byteLength(head) - Buffer.byteLength(tail))
-          const endsWithNewline = tailWindow.at(-1) === 10
+          const tailStart = Math.max(0, size - Math.floor(maxBytes / 2))
+          const tailFrom = Math.max(0, tailStart - 3)
+          const head = whole ?? (yield* readRange(info.file, 0, Math.min(size, headSize + 3)))
+          const window = whole ? whole.subarray(tailFrom) : yield* readRange(info.file, tailFrom, size - tailFrom)
+          const tail = window.subarray(0, splitCharacter(window, window.length, running)?.start ?? window.length)
+          const headEnd = startEnd(head, headSize, Math.ceil(maxLines / 2), headSize === size, tailStart)
+          const tailBegin = endStart(tail, tailStart - tailFrom, Math.floor(maxLines / 2))
+          const endsWithNewline = tail.at(-1) === 10
           const total = newlines === undefined ? undefined : newlines + (endsWithNewline ? 0 : 1)
-          // The end starts inside a line only when no line break let it start on a new one.
-          const tailPartial = !lineStart && tail === end
-          const first = newlinesIn(head) + 1
+          const kept = tail.subarray(tailBegin)
+          const headPartial = headEnd > 0 && head[headEnd - 1] !== 10
+          const tailPartial = kept.length > 0 && tailFrom + tailBegin > 0 && tail[tailBegin - 1] !== 10
+          const first = newlinesIn(head.subarray(0, headEnd)) + 1
           const last =
             total === undefined
               ? undefined
-              : total - newlinesIn(tail) - (tail === "" || endsWithNewline ? 0 : 1) + (tailPartial ? 1 : 0)
-          const partly = (head !== "" && !head.endsWith("\n")) || tailPartial
+              : total - newlinesIn(kept) - (kept.length === 0 || endsWithNewline ? 0 : 1) + (tailPartial ? 1 : 0)
           const range = first === last ? `line ${first}` : `lines ${first}-${last}`
+          const cut = formatSize(tailFrom + tailBegin - headEnd)
           const marker =
             last === undefined
-              ? `[${formatSize(cut)} cut; full output saved to ${info.file}]`
-              : `[${partly ? "part of " : ""}${range} of ${total} cut (${formatSize(cut)}); full output saved to ${info.file}]`
+              ? `[${cut} cut; full output saved to ${info.file}]`
+              : `[${headPartial || tailPartial ? "part of " : ""}${range} of ${total} cut (${cut}); full output saved to ${info.file}]`
           return {
             output:
-              [head.replace(/\n$/, ""), marker, tail.replace(/\n$/, "")].filter((part) => part !== "").join("\n\n") +
-              stoppedEarly,
+              [head.toString("utf8", 0, headEnd), marker, kept.toString("utf8")]
+                .filter((part) => part !== "")
+                .map((part) => part.replace(/\r?\n$/, ""))
+                .join("\n\n") + stoppedEarly,
             truncated: true,
             ...killed,
           }
@@ -1241,43 +1237,50 @@ function spanCommand(command: string) {
 
 function formatSize(bytes: number) {
   const kb = bytes / 1024
-  if (kb < 1) return `${bytes} bytes`
+  if (kb < 1) return bytes === 1 ? "1 byte" : `${bytes} bytes`
   return kb > 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${Math.round(kb)} KB`
 }
 
-// The first `count` lines of `text`, the start of an output. When the output goes on past `text`, it ends after a line
-// break, unless that would drop more than half of it.
-function firstLines(text: string, count: number, whole: boolean) {
+// Where the kept start of an output ends: after its first `count` lines, within `limit` bytes of `bytes`. A longer start
+// ends after a line break, or a whole character when that would drop more than half of it. `tailStart` is where the
+// kept end can start, so a line break just past the limit can join the start without overlapping it.
+function startEnd(bytes: Buffer, limit: number, count: number, whole: boolean, tailStart: number) {
   let end = 0
   for (let line = 0; line < count; line++) {
-    const next = text.indexOf("\n", end)
-    if (next === -1) {
-      const lineEnd = text.lastIndexOf("\n") + 1
-      return whole || lineEnd <= text.length / 2 ? text : text.slice(0, lineEnd)
+    const next = bytes.indexOf(10, end)
+    if (next === -1 || next >= limit) {
+      if (whole) return limit
+      if (bytes[limit] === 10 && limit + 1 < tailStart) return limit + 1
+      const lineEnd = bytes.lastIndexOf(10, limit - 1) + 1
+      if (lineEnd > limit / 2) return lineEnd
+      return splitCharacter(bytes, limit, false)?.start ?? limit
     }
     end = next + 1
   }
-  return text.slice(0, end)
+  return end
 }
 
-// The last `count` lines of `text`, the end of an output. Unless `text` starts a line, it starts after a line break,
-// unless that would drop more than half of it.
-function lastLines(text: string, count: number, lineStart: boolean) {
-  let start = text.endsWith("\n") ? text.length - 1 : text.length
+// Where the kept end of an output starts, at `from` or later in `bytes`: before its last `count` lines. A longer end
+// starts after a line break, or a whole character when that would drop more than half of it.
+function endStart(bytes: Buffer, from: number, count: number) {
+  if (count === 0) return bytes.length
+  let start = bytes.length - (bytes.at(-1) === 10 ? 1 : 0)
   for (let line = 0; line < count; line++) {
-    const previous = start > 0 ? text.lastIndexOf("\n", start - 1) : -1
-    if (previous === -1) {
-      const lineBegin = text.indexOf("\n") + 1
-      return lineStart || lineBegin === 0 || lineBegin >= text.length / 2 ? text : text.slice(lineBegin)
+    const previous = start > 0 ? bytes.lastIndexOf(10, start - 1) : -1
+    if (previous < from - 1) {
+      if (from === 0 || bytes[from - 1] === 10) return from
+      const lineStart = bytes.indexOf(10, from) + 1
+      if (lineStart > 0 && lineStart < bytes.length && lineStart - from < (bytes.length - from) / 2) return lineStart
+      return splitCharacter(bytes, from, false)?.end ?? from
     }
     start = previous
   }
-  return text.slice(start + 1)
+  return start + 1
 }
 
-function newlinesIn(text: string) {
+function newlinesIn(bytes: Buffer) {
   let count = 0
-  for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) count++
+  for (let index = bytes.indexOf(10); index !== -1; index = bytes.indexOf(10, index + 1)) count++
   return count
 }
 
