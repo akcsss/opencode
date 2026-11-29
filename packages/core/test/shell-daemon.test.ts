@@ -194,16 +194,16 @@ describe("Shell on the process daemon", () => {
 
           // The start ends just before a line break, so its line is whole.
           const exact = yield* shell.create({ shell: "/bin/sh", command: "exact" })
-          env.daemon.output(4, `${"a".repeat(25 * 1024)}\n${"b".repeat(100)}\n${"c".repeat(25 * 1024 - 1)}\n`)
-          env.daemon.exit(4, 0)
+          env.daemon.output(3, `${"a".repeat(25 * 1024)}\n${"b".repeat(100)}\n${"c".repeat(25 * 1024 - 1)}\n`)
+          env.daemon.exit(3, 0)
           expect((yield* shell.result(exact)).capture?.output).toContain(
             `a\n\n[line 2 of 3 cut (101 bytes); full output saved to ${exact.file}]\n\nc`,
           )
 
           // A line longer than both ends together keeps its start and its end.
           const wide = yield* shell.create({ shell: "/bin/sh", command: "wide" })
-          env.daemon.output(3, `short\n${"x".repeat(60 * 1024)}\n`)
-          env.daemon.exit(3, 0)
+          env.daemon.output(4, `short\n${"x".repeat(60 * 1024)}\n`)
+          env.daemon.exit(4, 0)
           expect((yield* shell.result(wide)).capture?.output).toEndWith(
             `x\n\n[part of line 2 of 2 cut (10 KB); full output saved to ${wide.file}]\n\n${"x".repeat(25 * 1024 - 1)}`,
           )
