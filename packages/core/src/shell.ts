@@ -906,34 +906,15 @@ const layer = () =>
             command.kind === "spawned"
               ? command.newlines
               : (command.outputLines ?? (whole ? newlinesIn(whole) : yield* countNewlines(info.file, size)))
-          // Keep the start and the end, each up to half of both limits, with a note between them. Each end is read
-          // with up to 3 bytes more, to cut on whole characters and see the line breaks next to the cut.
-          const headSize = Math.min(size, Math.ceil(maxBytes / 2))
-          const tailStart = Math.max(0, size - Math.floor(maxBytes / 2))
-          const tailFrom = Math.max(0, tailStart - 3)
-          const head = whole ?? (yield* readRange(info.file, 0, Math.min(size, headSize + 3)))
+          // Each end is read with up to 3 bytes more, to cut on whole characters and see the line breaks next to the cut.
+          const tailFrom = Math.max(0, size - Math.floor(maxBytes / 2) - 3)
+          const head = whole ?? (yield* readRange(info.file, 0, Math.min(size, Math.ceil(maxBytes / 2) + 3)))
           const tail = whole ? whole.subarray(tailFrom) : yield* readRange(info.file, tailFrom, size - tailFrom)
-          const headEnd = startEnd(head, headSize, Math.ceil(maxLines / 2), headSize === size, tailStart)
-          const tailBegin = endStart(tail, tailStart - tailFrom, Math.floor(maxLines / 2))
-          const endsWithNewline = tail.at(-1) === 10
-          const total = newlines === undefined ? undefined : newlines + (endsWithNewline ? 0 : 1)
-          const kept = tail.subarray(tailBegin)
-          const headPartial = headEnd > 0 && head[headEnd - 1] !== 10
-          const tailPartial = kept.length > 0 && tailFrom + tailBegin > 0 && tail[tailBegin - 1] !== 10
-          const first = newlinesIn(head.subarray(0, headEnd)) + 1
-          const last =
-            total === undefined
-              ? undefined
-              : total - newlinesIn(kept) - (kept.length === 0 || endsWithNewline ? 0 : 1) + (tailPartial ? 1 : 0)
-          const range = first === last ? `line ${first}` : `lines ${first}-${last}`
-          const cut = formatSize(tailFrom + tailBegin - headEnd)
-          const marker =
-            last === undefined
-              ? `[${cut} cut; full output saved to ${info.file}]`
-              : `[${headPartial || tailPartial ? "part of " : ""}${range} of ${total} cut (${cut}); full output saved to ${info.file}]`
+          const ends = keepEnds(head, tail, tailFrom, size, maxBytes, maxLines)
+          const total = newlines === undefined ? undefined : newlines + (tail.at(-1) === 10 ? 0 : 1)
           return {
             output:
-              [head.toString("utf8", 0, headEnd), marker, kept.toString("utf8")]
+              [ends.start.toString(), cutNote(ends, total, info.file), ends.end.toString()]
                 .filter((part) => part !== "")
                 .map((part) => part.replace(/\r?\n$/, ""))
                 .join("\n\n") + stoppedEarly,
@@ -1243,6 +1224,32 @@ function formatSize(bytes: number) {
   const kb = bytes / 1024
   if (kb < 1) return bytes === 1 ? "1 byte" : `${bytes} bytes`
   return kb > 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${Math.round(kb)} KB`
+}
+
+// The start and end of an output too long for the limits, each up to half of both. `head` holds its first bytes and
+// `tail` its last ones from `tailFrom`.
+function keepEnds(head: Buffer, tail: Buffer, tailFrom: number, size: number, maxBytes: number, maxLines: number) {
+  const headSize = Math.min(size, Math.ceil(maxBytes / 2))
+  const tailStart = Math.max(0, size - Math.floor(maxBytes / 2))
+  const start = head.subarray(0, startEnd(head, headSize, Math.ceil(maxLines / 2), headSize === size, tailStart))
+  const from = endStart(tail, tailStart - tailFrom, Math.floor(maxLines / 2))
+  const end = tail.subarray(from)
+  // Whether the end starts inside a line, part of which was cut.
+  const endCutsLine = end.length > 0 && tailFrom + from > 0 && tail[from - 1] !== 10
+  return { start, end, endCutsLine, cut: tailFrom + from - start.length }
+}
+
+// "[lines 1001-2000 of 3000 cut (10 KB); …]", "part of …" when a cut falls inside a line, or only the size when the
+// line count is unknown.
+function cutNote(ends: ReturnType<typeof keepEnds>, total: number | undefined, file: string) {
+  const size = formatSize(ends.cut)
+  if (total === undefined) return `[${size} cut; full output saved to ${file}]`
+  const first = newlinesIn(ends.start) + 1
+  const endLines = newlinesIn(ends.end) + (ends.end.length > 0 && ends.end.at(-1) !== 10 ? 1 : 0)
+  const last = total - endLines + (ends.endCutsLine ? 1 : 0)
+  const partly = (ends.start.length > 0 && ends.start.at(-1) !== 10) || ends.endCutsLine
+  const range = first === last ? `line ${first}` : `lines ${first}-${last}`
+  return `[${partly ? "part of " : ""}${range} of ${total} cut (${size}); full output saved to ${file}]`
 }
 
 // Where the kept start of an output ends: after its first `count` lines, within `limit` bytes of `bytes`. A longer start
