@@ -880,10 +880,16 @@ const layer = () =>
           const maxLines = limits?.max_lines ?? ToolOutput.MAX_LINES
           const maxBytes = limits?.max_bytes ?? ToolOutput.MAX_BYTES
           const command = yield* require(info.id)
-          const size = yield* sizeOf(command)
-          const running = command.info.status === "running"
+          const written = yield* sizeOf(command)
           // Output within the byte limit is read once; longer output only at its two ends.
-          const whole = size <= maxBytes ? yield* readRange(info.file, 0, size) : undefined
+          const all = written <= maxBytes + 3 ? yield* readRange(info.file, 0, written) : undefined
+          // A running command can stop mid-character; the rest of it is still to come, so leave it out.
+          const ending = all ?? (yield* readRange(info.file, Math.max(0, written - 4), Math.min(written, 4)))
+          const size =
+            written -
+            ending.length +
+            (splitCharacter(ending, ending.length, command.info.status === "running")?.start ?? ending.length)
+          const whole = all && size <= maxBytes ? all.subarray(0, size) : undefined
           // After a write error the host kept running the command, but its file stopped early.
           const stoppedEarly =
             command.kind === "host" && command.outputError
@@ -891,8 +897,7 @@ const layer = () =>
               : ""
           const killed = command.killed ? { killed: command.killed } : {}
           if (whole && newlinesIn(whole) + (whole.at(-1) === 10 || whole.length === 0 ? 0 : 1) <= maxLines) {
-            // A running command can stop mid-character; the rest of it is still to come.
-            const text = whole.toString("utf8", 0, splitCharacter(whole, whole.length, running)?.start ?? whole.length)
+            const text = whole.toString("utf8")
             // One blank line before the notice, whether or not the output ended with a newline.
             const shown = stoppedEarly && text.endsWith("\n") ? text.slice(0, -1) : text
             return { output: `${shown || "(no output)"}${stoppedEarly}`, truncated: false, ...killed }
@@ -907,8 +912,7 @@ const layer = () =>
           const tailStart = Math.max(0, size - Math.floor(maxBytes / 2))
           const tailFrom = Math.max(0, tailStart - 3)
           const head = whole ?? (yield* readRange(info.file, 0, Math.min(size, headSize + 3)))
-          const window = whole ? whole.subarray(tailFrom) : yield* readRange(info.file, tailFrom, size - tailFrom)
-          const tail = window.subarray(0, splitCharacter(window, window.length, running)?.start ?? window.length)
+          const tail = whole ? whole.subarray(tailFrom) : yield* readRange(info.file, tailFrom, size - tailFrom)
           const headEnd = startEnd(head, headSize, Math.ceil(maxLines / 2), headSize === size, tailStart)
           const tailBegin = endStart(tail, tailStart - tailFrom, Math.floor(maxLines / 2))
           const endsWithNewline = tail.at(-1) === 10
@@ -1253,6 +1257,7 @@ function startEnd(bytes: Buffer, limit: number, count: number, whole: boolean, t
       if (bytes[limit] === 10 && limit + 1 < tailStart) return limit + 1
       const lineEnd = bytes.lastIndexOf(10, limit - 1) + 1
       if (lineEnd > limit / 2) return lineEnd
+      if (bytes[limit - 1] === 13 && bytes[limit] === 10) return limit - 1
       return splitCharacter(bytes, limit, false)?.start ?? limit
     }
     end = next + 1
