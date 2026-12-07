@@ -10,6 +10,7 @@ import {
   LAB_SERVER,
 } from "@/lab/dialog-runtime"
 import type { LabArgs } from "@/lab/catalog"
+import type { ProjectAvatarVariant } from "@opencode/ui/project-avatar"
 import type { Platform } from "@/runtime/platform/platform"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useSettings } from "@/settings/model"
@@ -162,8 +163,37 @@ function sessionInfo(fixture: Fixture): SessionInfo {
 }
 
 /** The two servers' sessions, requests and branches, over the Lab's other fixtures. */
-function playgroundFetch(fixtures: Fixture[]): typeof fetch {
+/** The colour a project's owner can pick in its settings (`icon.color`), per fixture project. Without one, it is gray. */
+const PROJECT_COLORS = {
+  none: {},
+  distinct: { prj_opencode: "blue", prj_docs: "green", prj_website: "orange" },
+  warm: { prj_opencode: "orange", prj_docs: "red", prj_website: "yellow" },
+  cool: { prj_opencode: "cyan", prj_docs: "purple", prj_website: "blue" },
+  same: { prj_opencode: "purple", prj_docs: "purple", prj_website: "purple" },
+} satisfies Record<string, Partial<Record<(typeof LAB_PROJECTS)[number]["id"], ProjectAvatarVariant>>>
+
+type ProjectColors = keyof typeof PROJECT_COLORS
+
+const PROJECT_COLOR_KEYS: ProjectColors[] = ["none", "distinct", "warm", "cool", "same"]
+
+const PROJECT_COLOR_LABELS = {
+  none: "No colour",
+  distinct: "Blue, green, orange",
+  warm: "Warm",
+  cool: "Cool",
+  same: "All the same",
+}
+
+function playgroundFetch(fixtures: Fixture[], colors: ProjectColors): typeof fetch {
   const fallback = createLabFetch()
+
+  const palette: Partial<Record<string, ProjectAvatarVariant>> = PROJECT_COLORS[colors]
+
+  const projects = LAB_PROJECTS.map((project) => {
+    const color = palette[project.id]
+
+    return color ? { ...project, icon: { color } } : project
+  })
 
   const records = fixtures.map((fixture) => ({ fixture, info: sessionInfo(fixture) }))
 
@@ -252,6 +282,8 @@ function playgroundFetch(fixtures: Fixture[]): typeof fetch {
           ),
         ),
       })
+
+    if (url.pathname === "/api/project") return Response.json(projects)
 
     if (url.pathname === "/api/vcs") {
       const directory = url.searchParams.get("location[directory]") ?? LAB_DIRECTORY
@@ -970,6 +1002,7 @@ const ARG_TYPES = {
   drafts: arg("Data", "Draft"),
   pins: arg("Data", "Pinned session"),
   groups: arg("Data", "A group you made"),
+  projectColors: choiceArg("Data", "Project colours", PROJECT_COLOR_KEYS, PROJECT_COLOR_LABELS, "none"),
   branches: arg("Data", "Branches loaded", {
     description:
       "What rows show once a session in each folder has been opened; New navigation doesn't load them itself.",
@@ -1012,6 +1045,7 @@ const ARGS: LabArgs = {
   drafts: true,
   pins: true,
   groups: true,
+  projectColors: "none",
   branches: false,
   groupBy: DEFAULT_NAVIGATION.groupBy,
   rowDetails: DEFAULT_NAVIGATION.rowDetails,
@@ -1169,6 +1203,7 @@ function Workbench(props: { args: LabArgs }) {
       drafts: flag(props.args.drafts),
       pins: flag(props.args.pins),
       groups: flag(props.args.groups),
+      colors: pick(props.args.projectColors, PROJECT_COLOR_KEYS, "none"),
     }),
     undefined,
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
@@ -1241,7 +1276,14 @@ function Workbench(props: { args: LabArgs }) {
 const BUTTON =
   "h-7 shrink-0 whitespace-nowrap rounded-[6px] border border-v2-border-border-base px-2.5 text-[12px] text-v2-text-text-base hover:bg-v2-overlay-simple-overlay-hover disabled:opacity-40"
 
-type World = { seed: number; servers: boolean; drafts: boolean; pins: boolean; groups: boolean }
+type World = {
+  seed: number
+  servers: boolean
+  drafts: boolean
+  pins: boolean
+  groups: boolean
+  colors: ProjectColors
+}
 
 /** One preview: its own window, as the app would open it, seeded from `world`. */
 function Pane(props: { id: string; label: string; frame: Frame; world: World; settings: ListSettings }) {
@@ -1289,7 +1331,7 @@ function Pane(props: { id: string; label: string; frame: Frame; world: World; se
     notify: async () => {},
     restart: async () => {},
     storage,
-    fetch: playgroundFetch(fixtures),
+    fetch: playgroundFetch(fixtures, props.world.colors),
   }
 
   const history = createMemoryHistory()
@@ -1483,6 +1525,8 @@ export default {
   argTypes: ARG_TYPES,
   parameters: {
     layout: "fullscreen",
+    // The app's avatar style for projects without a colour (Letters or Generated), beside the page's controls.
+    motion: ["projectAvatar.style"],
     docs: {
       description: {
         component:
