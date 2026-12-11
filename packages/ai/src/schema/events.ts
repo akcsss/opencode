@@ -621,6 +621,8 @@ export interface TextResponse {
  * Internal fold that assembles one provider attempt. Not exported from the package.
  * A state has a single owner: `reduce` appends to the events buffer in place, so earlier states must not be reused.
  */
+const invalidToolInputs = new WeakMap<TextResponse, ReadonlyArray<ToolInputError>>()
+
 export namespace ResponseFold {
   export type State = ResponseState
 
@@ -634,8 +636,17 @@ export namespace ResponseFold {
   export const reduce = reduceResponseState
 
   /** Return the completed response only after the terminal finish. */
-  export const complete = (state: State): TextResponse | undefined =>
-    state.finish === undefined ? undefined : result(state.message, state.usage, state.finish)
+  export const complete = (state: State): TextResponse | undefined => {
+    if (state.finish === undefined) return undefined
+    const response = result(state.message, state.usage, state.finish)
+    const invalid = state.events.filter((event) => event.type === "tool-input-error")
+    if (invalid.length > 0) invalidToolInputs.set(response, invalid)
+    return response
+  }
+
+  /** Tool calls from `response`'s stream whose input was not valid JSON. */
+  export const invalidInputs = (response: TextResponse): ReadonlyArray<ToolInputError> =>
+    invalidToolInputs.get(response) ?? []
 
   /** The `TextResponse` for a call, as `generate` returns it. */
   export const result = (message: AssistantMessage, usage: Usage | undefined, finish: FinishDetails): TextResponse =>

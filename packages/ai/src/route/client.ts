@@ -454,7 +454,8 @@ export const generateWith = (stream: TextOperations["stream"]) =>
       Stream.runForEach((event) => Effect.sync(() => (state = ResponseFold.reduce(state, event)))),
       Effect.mapError((error) => withPartial(error, ResponseFold.partial(state))),
     )
-    if (state.finish) return ResponseFold.result(state.message, state.usage, state.finish)
+    const response = ResponseFold.complete(state)
+    if (response) return response
     return yield* withPartial(incompleteStreamError(label(request.model)), ResponseFold.partial(state))
   })
 

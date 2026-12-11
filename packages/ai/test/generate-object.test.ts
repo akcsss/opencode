@@ -10,7 +10,7 @@ import { compileRequest } from "../src/route/client.js"
 import { Anthropic } from "../src/providers/anthropic.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { toDefinitions, tool } from "../src/tool.js"
-import { TestLLM } from "../src/testing.js"
+import { TestAI, TestLLM } from "../src/testing.js"
 import { it, testEffect } from "./lib/effect.js"
 import { dynamicResponse } from "./lib/http.js"
 import { finishChunk, toolCallChunk } from "./lib/openai-chunks.js"
@@ -520,5 +520,24 @@ describe("schema on ai.stream and ai.loop", () => {
       expect(requests[0]?.toolChoice).toEqual({ type: "required" })
       expect(result.object).toEqual({ city: "Paris" })
     }),
+  )
+
+  it.effect("ai.generate with schema routes through AI.Service.generate", () =>
+    Effect.gen(function* () {
+      const response = yield* ai.generate({ model, prompt: "Pick a city.", schema: City })
+      expect(response.object).toEqual({ city: "Paris" })
+    }).pipe(
+      Effect.provide(
+        TestAI.layer({
+          generate: () =>
+            Effect.succeed({
+              message: Message.assistant([
+                { type: "tool-call", id: "call-1", name: "generate_object", input: { city: "Paris" } },
+              ]),
+              finish: { reason: "tool-calls" },
+            }),
+        }),
+      ),
+    ),
   )
 })
