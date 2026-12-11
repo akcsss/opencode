@@ -235,6 +235,7 @@ export const googleVertex = (
     )
   const oauth = accessToken === undefined ? adc(scope) : Auth.bearer(accessToken)
   const expressKey = Provider.apiKey([], { header: "x-goog-api-key" })
+  const apiKeyAuth = (value: ApiKeyInput) => Auth.fromAuthentication(expressKey, value)
   const auth = Auth.withKey(
     Effect.isEffect(key)
       ? Auth.custom((request) =>
@@ -248,15 +249,13 @@ export const googleVertex = (
                   }),
                 }),
             ),
-            Effect.flatMap((resolved) =>
-              Auth.toEffect(resolved === undefined ? oauth : Auth.header("x-goog-api-key", resolved))(request),
-            ),
+            Effect.flatMap((resolved) => Auth.toEffect(resolved === undefined ? oauth : apiKeyAuth(resolved))(request)),
           ),
         )
       : key === undefined
         ? oauth
-        : Auth.header("x-goog-api-key", key),
-    (override) => Auth.fromAuthentication(expressKey, override),
+        : apiKeyAuth(key),
+    apiKeyAuth,
   )
   // Gemini, images and `:predict` embeddings; tuned models are deployed to `endpoints/{id}` outside `publishers/google`.
   const publisher = (modelID: string): Lazy<string> => {
