@@ -1146,4 +1146,20 @@ describe("Open Responses-compatible route", () => {
       })
     }),
   )
+
+  it.effect("requires baseURL with a ProviderConfiguration error when omitted", () =>
+    Effect.sync(() => {
+      const error = (() => {
+        try {
+          return openaiCompatibleResponses({} as never).model("example-model")
+        } catch (caught) {
+          return caught
+        }
+      })()
+      expect(error).toMatchObject({
+        reason: { _tag: "ProviderConfiguration", provider: "openai-compatible" },
+        message: "OpenAI-compatible providers require a baseURL",
+      })
+    }),
+  )
 })

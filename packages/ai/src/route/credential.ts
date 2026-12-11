@@ -10,7 +10,10 @@ import { Auth } from "./auth.js"
  */
 export const resolve = (api: Auth.Authentication | undefined, source: AuthSource, key?: ApiKeyInput) => {
   const format = api !== undefined && Auth.isApiKey(api) ? api : Auth.apiKey([])
-  if (key !== undefined) return Auth.fromAuthentication({ ...format, env: [] }, key)
+  if (key !== undefined) {
+    if (api !== undefined && !Auth.isApiKey(api) && api.withKey !== undefined) return api.withKey(key)
+    return Auth.fromAuthentication({ ...format, env: [] }, key)
+  }
   if (source.type === "custom")
     return handlerOf(source) ?? failing("A custom auth source needs the handler its provider made")
   if (source.type === "none") return Auth.none

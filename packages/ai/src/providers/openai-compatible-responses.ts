@@ -15,6 +15,8 @@ export const openaiCompatibleResponses = (
   Provider.make({
     id: "openai-compatible",
     idFromSettings: true,
+    name: "OpenAI-compatible",
+    requireBaseURL: true,
     auth: Provider.apiKey([]),
     apis: {
       language: OpenResponses.api.with<OpenResponsesNativeOptionsInput>({ options: statelessResponses }),
