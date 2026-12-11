@@ -50,7 +50,7 @@ import {
 } from "./tool.js"
 import { runTools } from "./tool-runtime.js"
 import { addUsage, nextRequest, pendingCalls, stepAssistant } from "./loop.js"
-import { foldTools } from "./tool-updates.js"
+import { addsTools, foldTools } from "./tool-updates.js"
 
 /** Input accepted by `ai.request`, `ai.generate`, `ai.stream` and `ai.compact`. An `LLMRequest` is also a valid input. */
 export type LLMRequestInput<
@@ -169,15 +169,9 @@ export function generate<
 export function generate(input: Input, options?: StreamOptions) {
   return prepare(input).pipe(
     Effect.flatMap(({ request, output }) =>
-      AI.Service.use((ai) => ai.generate(request, options)).pipe(
-        Effect.flatMap((response) =>
-          output === undefined
-            ? Effect.succeed(response)
-            : decodeObject(output, response).pipe(
-                Effect.map((object) => ({ ...response, message: answerAsText(response.message), object })),
-              ),
-        ),
-      ),
+      output === undefined
+        ? AI.Service.use((ai) => ai.generate(request, options))
+        : generateObject(request, output, options),
     ),
   )
 }
@@ -381,7 +375,7 @@ const finishStep = (
 ): Effect.Effect<StreamEvent, AIError> => {
   const event: Finish = { ...step.finish, usage, message: step.response.message }
   if (output === undefined) return Effect.succeed(event)
-  return decodeObject(output, step.response).pipe(
+  return decodeObject(output, step.response, step.invalid).pipe(
     Effect.map((object) => ({ ...event, message: answerAsText(step.response.message), object })),
   )
 }
@@ -457,16 +451,50 @@ const prepare = (input: Input) => {
         : {
             ...rest,
             tools: [...tools, output],
-            toolChoice: tools.length === 0 ? { type: "tool", name: OBJECT_TOOL } : { type: "required" },
+            toolChoice: { type: "required" },
           },
     )
     const duplicate = built.tools.find(
       (entry, index) => built.tools.findIndex((other) => other.name === entry.name) !== index,
     )
     if (duplicate) throw new Error(`Duplicate tool name: ${duplicate.name}`)
-    return { request: built, output }
+    return {
+      request:
+        output !== undefined && tools.length === 0 && !addsTools(built)
+          ? { ...built, toolChoice: { type: "tool" as const, name: OBJECT_TOOL } }
+          : built,
+      output,
+    }
   })
 }
+
+const generateObject = (request: LLMRequest, output: Tool, options?: StreamOptions) =>
+  Effect.suspend(() => {
+    let state = ResponseFold.empty()
+    return Stream.unwrap(AI.Service.useSync((ai) => ai.stream(request, options))).pipe(
+      Stream.runForEach((event) => Effect.sync(() => (state = ResponseFold.reduce(state, event)))),
+      Effect.mapError((error) => withPartial(error, ResponseFold.partial(state))),
+      Effect.flatMap(() => {
+        const response = ResponseFold.complete(state)
+        if (!response)
+          return Effect.fail(
+            withPartial(
+              new AIError({
+                reason: new AIError.Provider({
+                  message: "The provider response ended unexpectedly.",
+                  problem: "incomplete-stream",
+                }),
+              }),
+              ResponseFold.partial(state),
+            ),
+          )
+        const invalid = state.events.filter((event) => event.type === "tool-input-error")
+        return decodeObject(output, response, invalid).pipe(
+          Effect.map((object) => ({ ...response, message: answerAsText(response.message), object })),
+        )
+      }),
+    )
+  })
 
 // The answer tool's call becomes the JSON text a native JSON mode would have written, in the same place, so the
 // history holds the answer without a tool call that never gets a result.
@@ -478,10 +506,21 @@ const answerAsText = (message: AssistantMessage) =>
     ),
   })
 
-const decodeObject = (output: Tool, response: TextResponse) => {
+const decodeObject = (output: Tool, response: TextResponse, invalid: ReadonlyArray<ToolInputError> = []) => {
   const call = Message.toolCalls(response.message).find((part) => part.name === OBJECT_TOOL)
+  const malformed =
+    call === undefined
+      ? invalid.find((event) => event.name === OBJECT_TOOL && event.namespace === undefined)
+      : undefined
   // The partial shows the answer tool's input as the JSON text it would have decoded from.
-  const answered = { ...response, message: answerAsText(response.message) }
+  const message = answerAsText(response.message)
+  const answered = {
+    ...response,
+    message:
+      malformed === undefined
+        ? message
+        : new AssistantMessage({ ...message, content: [...message.content, TextPart.make(malformed.raw)] }),
+  }
   const unreadable = (problem: "missing" | "decode", message: string, cause?: unknown) =>
     new AIError({
       reason: new AIError.StructuredOutput({ message, problem, cause }),
@@ -495,6 +534,7 @@ const decodeObject = (output: Tool, response: TextResponse) => {
     return compiled(output)
       .decode(call.input)
       .pipe(Effect.mapError((error) => unreadable("decode", `schema decode failed: ${error.message}`, error)))
+  if (malformed) return Effect.fail(unreadable("decode", `invalid JSON for \`${OBJECT_TOOL}\` tool input`))
   return Effect.fail(unreadable("missing", `model did not call the forced \`${OBJECT_TOOL}\` tool`))
 }
 

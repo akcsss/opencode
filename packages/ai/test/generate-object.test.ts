@@ -462,4 +462,63 @@ describe("schema on ai.stream and ai.loop", () => {
       expect(result.message).toBe(result.messages[0])
     }),
   )
+
+  scripted.effect("malformed JSON in generate_object reports decode error with partial raw text", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      const raw = '{"city":"Par'
+      const malformed = () =>
+        TestLLM.toolCalls(StreamEvent.toolInputError({ id: "call-1", name: "generate_object", raw }))
+
+      yield* client.push(malformed(), malformed(), malformed())
+
+      const genError = yield* ai.generate({ model, prompt: "Pick a city.", schema: City }).pipe(Effect.flip)
+      expect(genError.reason).toMatchObject({ _tag: "StructuredOutput", problem: "decode" })
+      expect(genError.partial).toEqual({ text: raw })
+
+      const objError = yield* ai.object({ model, prompt: "Pick a city.", schema: City }).pipe(Effect.flip)
+      expect(objError.reason).toMatchObject({ _tag: "StructuredOutput", problem: "decode" })
+      expect(objError.partial).toEqual({ text: raw })
+
+      const streamError = yield* ai
+        .stream({ model, prompt: "Pick a city.", schema: City })
+        .pipe(Stream.runDrain, Effect.flip)
+      expect(streamError.reason).toMatchObject({ _tag: "StructuredOutput", problem: "decode" })
+      expect(streamError.partial).toEqual({ text: raw })
+
+      yield* client.push(
+        TestLLM.complete(
+          { reason: "length" },
+          StreamEvent.toolInputError({ id: "call-1", name: "generate_object", raw }),
+        ),
+      )
+      const cutError = yield* ai.generate({ model, prompt: "Pick a city.", schema: City }).pipe(Effect.flip)
+      expect(cutError.reason).toMatchObject({ _tag: "Incomplete", finish: { reason: "length" } })
+      expect(cutError.partial).toEqual({ text: raw })
+    }),
+  )
+
+  scripted.effect("loop with schema and Message.tools uses required toolChoice so added tools can run", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      yield* client.push(
+        TestLLM.toolCall("call-1", "echo", { value: "Paris" }),
+        TestLLM.toolCall("call-2", "generate_object", { city: "Paris" }),
+      )
+
+      const result = yield* ai.collect(
+        ai.loop({
+          model,
+          messages: [Message.user("Pick a city."), Message.tools({ add: [echo] })],
+          tools: [],
+          schema: City,
+        }),
+      )
+
+      const requests = yield* client.requests()
+      expect(requests).toHaveLength(2)
+      expect(requests[0]?.toolChoice).toEqual({ type: "required" })
+      expect(result.object).toEqual({ city: "Paris" })
+    }),
+  )
 })
