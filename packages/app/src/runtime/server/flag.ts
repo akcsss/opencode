@@ -27,5 +27,7 @@ export function createServerFlag(
 
 /** `createServerFlag` for the current server, at its default location unless `directory` is given. */
 export function useServerFlag(key: ConfigFlag.UiKey, directory?: Accessor<string | undefined>) {
-  return createServerFlag(useData, key, directory)
+  const data = useData()
+
+  return createServerFlag(() => data, key, directory)
 }
