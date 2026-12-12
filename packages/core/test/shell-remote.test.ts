@@ -998,7 +998,7 @@ describe("Shell worker-owned remote output files", () => {
         }
         const res = yield* Fiber.join(reading)
         expect(res.capture?.output).toContain(
-          `[output file ${info.file} stopped early: gpu is offline, command not sent]`,
+          `[output file ${info.file} stopped early: worker went offline before its output could be read]`,
         )
       }).pipe(Effect.provide(shellLayer()))
     }),
@@ -1083,13 +1083,13 @@ describe("Shell worker-owned remote output files", () => {
         const offlineWithOutput = yield* shell.result(withOutput, { wait: 0 })
         expect(offlineWithOutput.info.status).toBe("running")
         expect(offlineWithOutput.capture?.output).toContain(
-          `[output file ${withOutput.file} stopped early: gpu is offline, command not sent]`,
+          `[output file ${withOutput.file} stopped early: worker went offline before its output could be read]`,
         )
 
         const offlineSilent = yield* shell.result(silent, { wait: 0 })
         expect(offlineSilent.info.status).toBe("running")
         expect(offlineSilent.capture?.output).toContain(
-          `[output file ${silent.file} stopped early: gpu is offline, command not sent]`,
+          `[output file ${silent.file} stopped early: worker went offline before its output could be read]`,
         )
 
         yield* worker.restore

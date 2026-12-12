@@ -86,6 +86,7 @@ const isTransientFileFailure = (error: Environment.NotFound | Environment.WrongK
 const describeFileError = (error: Environment.NotFound | Environment.WrongKind | Environment.Failed) => {
   if (error._tag === "Environment.NotFound") return "output file not found"
   if (error._tag === "Environment.WrongKind") return "output path is not a file"
+  if (isTransientFileFailure(error)) return "worker went offline before its output could be read"
   const cause = error.cause
   const detail = cause instanceof Error ? cause.message : String(cause ?? error.message)
   return detail || "failed to read output file"
