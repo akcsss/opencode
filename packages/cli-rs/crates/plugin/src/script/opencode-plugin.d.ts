@@ -1496,6 +1496,7 @@ declare module "opencode:plugin" {
       mcp_apps?: boolean
       sidebar_multi_select?: boolean
       env_secrets?: boolean
+      go_onboarding?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
           providerID: string
