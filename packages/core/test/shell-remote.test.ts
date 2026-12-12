@@ -1004,6 +1004,27 @@ describe("Shell worker-owned remote output files", () => {
     }),
   )
 
+  it.effect("reports a refused worker reconnect after the command ran without saying it was not sent", () =>
+    Effect.gen(function* () {
+      const { machine, worker } = yield* connectWorker()
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const info = yield* shell.create({ command: "make", cwd: "/work", environment: machine.environment })
+        yield* worker.runs[0]!.print("unreachable\n")
+        yield* worker.runs[0]!.exit(0)
+        yield* shell.wait(info.id)
+        yield* worker.cut
+        machine.refuse({ type: "protocol-error" })
+
+        const res = yield* shell.result(info)
+        expect(res.capture?.output).toContain(
+          `[output file ${info.file} stopped early: worker went offline before its output could be read: worker sent a first message this server can't read; update opencode-worker on that machine]`,
+        )
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
   it.effect("reports missing output file immediately without retry sleep and terminates shell.output paging", () =>
     Effect.gen(function* () {
       const { machine, worker } = yield* connectWorker()

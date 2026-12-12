@@ -5,6 +5,7 @@ import { createWriteStream, type WriteStream } from "node:fs"
 import { Duration, Effect, Latch, Result } from "effect"
 import type { Shell } from "@opencode/schema/shell"
 import { Environment } from "../environment/index.js"
+import { Machine } from "../machine/index.js"
 
 export const OUTPUT_FILE_PATTERN = /^sh_[0-9a-f]{12}.*\.out$/
 const REMOTE_SWEEP_LIMIT = 250
@@ -88,6 +89,10 @@ const describeFileError = (error: Environment.NotFound | Environment.WrongKind |
   if (error._tag === "Environment.WrongKind") return "output path is not a file"
   if (isTransientFileFailure(error)) return "worker went offline before its output could be read"
   const cause = error.cause
+  if (cause instanceof Machine.NotSent) {
+    const reason = cause.offline._tag === "Refused" ? `: ${Machine.describeRefusal(cause.offline.reason)}` : ""
+    return `worker went offline before its output could be read${reason}`
+  }
   const detail = cause instanceof Error ? cause.message : String(cause ?? error.message)
   return detail || "failed to read output file"
 }
