@@ -916,13 +916,14 @@ describe("Code Mode opencode:// fetch", () => {
               body: JSON.stringify({ title: "demo" }),
             })).json()
             const c = await (await fetch("opencode:///api/vcs/status?location[directory]=/query/dir")).json()
-            return [a.ok, b.ok, c.ok]`,
+            const d = await (await fetch("opencode:///api/experimental/session/current/context/usage?topItems=1")).json()
+            return [a.ok, b.ok, c.ok, d.ok]`,
         },
         context,
       ),
     )
 
-    expect(JSON.parse(result.output.output)).toEqual([true, true, true])
+    expect(JSON.parse(result.output.output)).toEqual([true, true, true, true])
     expect(received).toEqual([
       {
         method: "GET",
@@ -940,6 +941,12 @@ describe("Code Mode opencode:// fetch", () => {
         method: "GET",
         url: "http://opencode.local/api/vcs/status?location[directory]=/query/dir",
         directory: null,
+        body: "",
+      },
+      {
+        method: "GET",
+        url: `http://opencode.local/api/experimental/session/${context.sessionID}/context/usage?topItems=1`,
+        directory: encodeURIComponent("/workspace/demo"),
         body: "",
       },
     ])

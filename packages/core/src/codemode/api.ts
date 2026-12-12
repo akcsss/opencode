@@ -25,7 +25,8 @@ export const node = makeGlobalNode({
 })
 
 /**
- * The API path and query an `opencode:///api/...` URL names, with `/api/session/current` naming the calling session.
+ * The API path and query an `opencode:///api/...` URL names, with `/api/session/current` (and
+ * `/api/experimental/session/current`) naming the calling session.
  * Only that form is accepted: no host (which keeps `opencode://<host>/` free for reaching another server later) and
  * nothing outside `/api/`.
  */
@@ -35,6 +36,9 @@ export function path(raw: string, sessionID: string) {
     return Effect.fail(
       new TypeError(`Invalid opencode URI "${raw}": use opencode:///api/..., for example "opencode:///api/session".`),
     )
-  const pathname = parsed.pathname.replace(/^\/api\/session\/current(?=\/|$)/, `/api/session/${sessionID}`)
+  const pathname = parsed.pathname.replace(
+    /^\/api\/(experimental\/)?session\/current(?=\/|$)/,
+    (_, experimental = "") => `/api/${experimental}session/${sessionID}`,
+  )
   return Effect.succeed(`${pathname}${parsed.search}`)
 }
