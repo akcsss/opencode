@@ -205,6 +205,8 @@ jobs:
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 90
     env: *env
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
     steps:
       - *checkout
       - name: Install Rust toolchain
@@ -238,7 +240,8 @@ jobs:
         working-directory: packages/desktop
         shell: pwsh
         run: scripts/web.ps1 -NoServe -Out "$env:RUNNER_TEMP/web"
-      - name: Upload
+      - id: upload
+        name: Upload
         uses: ./.github/release/upload
         with:
           name: build-web
@@ -262,17 +265,12 @@ jobs:
         with:
           name: models-catalog
           path: .cache/models-catalog
-      - name: Download signed Windows helpers
+      - name: Download signed Windows helpers and Rune Web bundle
         uses: ./.github/release/download
         with:
-          pattern: sign-windows-helpers
-          digests: sign-windows-helpers=${{ needs.sign-windows-helpers.outputs.digest }}
+          pattern: "{sign-windows-helpers,build-web}"
+          digests: sign-windows-helpers=${{ needs.sign-windows-helpers.outputs.digest }} build-web=${{ needs.build-web.outputs.digest }}
           require-digests: "true"
-      - &download-web
-        name: Download Rune Web bundle
-        uses: ./.github/release/download
-        with:
-          pattern: build-web
       - name: Build
         working-directory: packages/cli
         run: bun run build && rm -rf dist/.bun
@@ -316,14 +314,20 @@ jobs:
         with:
           node-version: "26.4.0"
       - *download-models-catalog
-      - name: Download signed Windows helpers
+      - name: Download signed Windows helpers and Rune Web bundle
         if: startsWith(matrix.target, 'windows')
         uses: ./.github/release/download
         with:
-          pattern: sign-windows-helpers
-          digests: sign-windows-helpers=${{ needs.sign-windows-helpers.outputs.digest }}
+          pattern: "{sign-windows-helpers,build-web}"
+          digests: sign-windows-helpers=${{ needs.sign-windows-helpers.outputs.digest }} build-web=${{ needs.build-web.outputs.digest }}
           require-digests: "true"
-      - *download-web
+      - name: Download Rune Web bundle
+        if: "!startsWith(matrix.target, 'windows')"
+        uses: ./.github/release/download
+        with:
+          pattern: build-web
+          digests: build-web=${{ needs.build-web.outputs.digest }}
+          require-digests: "true"
       - name: Build
         working-directory: packages/cli
         run: bun run build:node

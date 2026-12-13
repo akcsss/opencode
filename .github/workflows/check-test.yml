@@ -204,7 +204,7 @@ jobs:
       - name: Upload Rune Web bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: build-web
+          name: check-web
           path: ${{ runner.temp }}/web
           if-no-files-found: error
           retention-days: 1
@@ -239,17 +239,16 @@ jobs:
       - name: Download Rune Web bundle
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: build-web
+          name: check-web
           path: ${{ runner.temp }}/web
 
       - name: Verify compiled service lifecycle
         timeout-minutes: 10
         working-directory: packages/cli
         env:
-          OPENCODE_WEB_DIR: ${{ runner.temp }}/web
           NODE_OPTIONS: ${{ runner.os == 'Windows' && '--max-old-space-size=4096' || '' }}
         run: |
-          bun run script/build.ts --single --skip-install
+          OPENCODE_WEB_DIR="${{ runner.temp }}/web" bun run script/build.ts --single --skip-install
           bun run script/service-smoke.ts
 
       # Unit tests import workspace sources and never build the libraries they use, so this checks those builds. The
@@ -276,8 +275,7 @@ jobs:
         timeout-minutes: 15
         working-directory: packages/cli
         env:
-          OPENCODE_WEB_DIR: ${{ runner.temp }}/web
           NODE_OPTIONS: ${{ runner.os == 'Windows' && '--max-old-space-size=4096' || '' }}
         run: |
-          bun run script/build-node.ts --single --skip-install --outdir=dist/node
+          OPENCODE_WEB_DIR="${{ runner.temp }}/web" bun run script/build-node.ts --single --skip-install --outdir=dist/node
           bun run script/service-smoke.ts --node

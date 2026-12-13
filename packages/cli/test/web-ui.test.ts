@@ -5,7 +5,7 @@ import { Effect } from "effect"
 import { HttpServer, HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { createServer } from "node:http"
 import { createConnection } from "node:net"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { brotliCompressSync } from "node:zlib"
@@ -305,12 +305,11 @@ describe("web UI", () => {
     )
   })
 
-  test("invalidates local disk-backed ETags when Rune Web files change on disk", async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), "opencode-web-live-"))
+  test("resolves local disk-backed Rune Web builds dynamically across first build, snippet swaps, and edits", async () => {
+    const parent = await mkdtemp(path.join(tmpdir(), "opencode-web-live-"))
+    const dir = path.join(parent, "web")
     const previous = process.env.OPENCODE_WEB_DIR
     try {
-      await writeFile(path.join(dir, "index.html"), "<html><script type=\"module\" src=\"boot.js\"></script></html>")
-      await writeFile(path.join(dir, "boot.js"), "console.log('v1')")
       process.env.OPENCODE_WEB_DIR = dir
 
       await Effect.runPromise(
@@ -321,19 +320,41 @@ describe("web UI", () => {
             yield* http.serve(transform(Effect.succeed(HttpServerResponse.empty({ status: 404 }))))
             const origin = HttpServer.formatAddress(http.address)
 
+            // Before first build: directory does not exist yet.
+            const beforeBuild = yield* Effect.promise(() => fetch(`${origin}/`))
+            expect(beforeBuild.status).toBe(404)
+
+            // First build writes shell, boot.js, and an initial generated snippet.
+            yield* Effect.promise(async () => {
+              await mkdir(path.join(dir, "snippets"), { recursive: true })
+              await writeFile(path.join(dir, "index.html"), "<html><script type=\"module\" src=\"boot.js\"></script></html>")
+              await writeFile(path.join(dir, "boot.js"), "console.log('v1')")
+              await writeFile(path.join(dir, "snippets", "old.js"), "export const v = 1")
+            })
+
+            const shell = yield* Effect.promise(() => fetch(`${origin}/`))
+            expect(shell.status).toBe(200)
             const first = yield* Effect.promise(() => fetch(`${origin}/boot.js`))
             expect(first.status).toBe(200)
             expect(yield* Effect.promise(() => first.text())).toBe("console.log('v1')")
             const etag1 = first.headers.get("etag")
             expect(etag1).toMatch(/^"[A-Za-z0-9_-]+"$/)
 
+            const oldSnippet = yield* Effect.promise(() => fetch(`${origin}/snippets/old.js`))
+            expect(oldSnippet.status).toBe(200)
+            expect(yield* Effect.promise(() => oldSnippet.text())).toBe("export const v = 1")
+
             const cached = yield* Effect.promise(() =>
               fetch(`${origin}/boot.js`, { headers: { "if-none-match": etag1! } }),
             )
             expect(cached.status).toBe(304)
 
-            // Rebuild writes new bytes to boot.js under the running server.
-            yield* Effect.promise(() => writeFile(path.join(dir, "boot.js"), "console.log('v2')"))
+            // Rebuild overwrites boot.js, removes old.js, and emits new.js under the same running server.
+            yield* Effect.promise(async () => {
+              await writeFile(path.join(dir, "boot.js"), "console.log('v2')")
+              await rm(path.join(dir, "snippets", "old.js"))
+              await writeFile(path.join(dir, "snippets", "new.js"), "export const v = 2")
+            })
 
             const updated = yield* Effect.promise(() =>
               fetch(`${origin}/boot.js`, { headers: { "if-none-match": etag1! } }),
@@ -343,13 +364,21 @@ describe("web UI", () => {
             const etag2 = updated.headers.get("etag")
             expect(etag2).toMatch(/^"[A-Za-z0-9_-]+"$/)
             expect(etag2).not.toBe(etag1)
+
+            const addedSnippet = yield* Effect.promise(() => fetch(`${origin}/snippets/new.js`))
+            expect(addedSnippet.status).toBe(200)
+            expect(yield* Effect.promise(() => addedSnippet.text())).toBe("export const v = 2")
+
+            const removedSnippet = yield* Effect.promise(() => fetch(`${origin}/snippets/old.js`))
+            expect(removedSnippet.status).toBe(404)
+            expect(removedSnippet.headers.get("cache-control")).toBe("no-store")
           }),
         ).pipe(Effect.provide(NodeFileSystem.layer)),
       )
     } finally {
       if (previous === undefined) delete process.env.OPENCODE_WEB_DIR
       else process.env.OPENCODE_WEB_DIR = previous
-      await rm(dir, { recursive: true, force: true })
+      await rm(parent, { recursive: true, force: true })
     }
   })
 })
