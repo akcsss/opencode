@@ -24,7 +24,7 @@ for target in darwin-arm64 darwin-x64 darwin-x64-baseline; do
   chmod 755 "$bin"
   codesign --force "$timestamp" --options runtime --entitlements "$release_dir/entitlements/cli.plist" --sign "$identity" "$bin"
   codesign --verify --strict --verbose=2 "$bin"
-  /usr/bin/tar --no-mac-metadata -czf "$out/opencode-cli-$target-$OPENCODE_VERSION.tgz" -C "$work" package
+  /usr/bin/tar --no-mac-metadata --no-xattrs -czf "$out/opencode-cli-$target-$OPENCODE_VERSION.tgz" -C "$work" package
   touch -t 198001010000 "$bin"
   (cd "$work/package/bin" && zip -X -q "$out/opencode-$target.zip" opencode)
 done

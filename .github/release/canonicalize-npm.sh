@@ -2,7 +2,7 @@
 # canonicalize-npm.sh [--print-package-json <tgz> | <file-or-dir>...]:
 # Strictly validates each npm .tgz raw gzip/tar stream against parser-differential attacks (multi-member gzip,
 # trailing bytes, lone-zero-block smuggling, non-USTAR headers/checksums, GNU sparse / conflicting PAX headers,
-# symlinks, case/NFD collisions, binding.gyp / bundled node_modules / gypfile / bundleDependencies) and:
+# symlinks, case/NFD collisions, root *.gyp / bundled node_modules / gypfile / bundleDependencies) and:
 # - in default mode, atomically rewrites each tarball as a deterministic pure-USTAR canonical .tgz and re-verifies it;
 # - in --print-package-json <tgz> mode, enforces strict canonical USTAR format and writes verified package/package.json bytes to stdout.
 . "$(dirname "$0")/lib.sh"
@@ -126,7 +126,7 @@ def validate_path(raw_path, is_dir, path):
     if parts[0] != "package":
         fail(f"Tar entry outside package/ in {path}: {raw_path!r}")
     parts_folded = [fold(p) for p in parts]
-    if len(parts_folded) == 2 and parts_folded[1] == "binding.gyp":
+    if len(parts_folded) == 2 and parts_folded[1].endswith(".gyp"):
         fail(f"Disallowed native gypfile entry '{norm}' in {path}")
     if len(parts_folded) >= 2 and parts_folded[1] == "node_modules":
         fail(f"Disallowed bundled node_modules entry '{norm}' in {path}")
@@ -271,16 +271,23 @@ def parse_and_validate(tgz_path, strict_canonical=False):
         if is_dir and member_size != 0:
             fail(f"Directory entry has non-zero size ({member_size}) in {tgz_path}")
 
+        if any(block[157:257]):
+            fail(f"Non-empty tar linkname field in {tgz_path}")
+        name_head, _, name_tail = block[0:100].partition(b"\x00")
+        if any(name_tail):
+            fail(f"Non-NUL bytes after NUL in tar name field of {tgz_path}")
+        prefix_raw = block[345:500] if (magic == b"ustar\x00" and version == b"00") else b""
+        prefix_head, _, prefix_tail = prefix_raw.partition(b"\x00")
+        if any(prefix_tail):
+            fail(f"Non-NUL bytes after NUL in tar prefix field of {tgz_path}")
         if pending_pax is not None and "path" in pending_pax:
             raw_path = pending_pax["path"]
         elif pending_longname is not None:
             raw_path = pending_longname
         else:
-            name_b = block[0:100].split(b"\x00", 1)[0]
-            prefix_b = block[345:500].split(b"\x00", 1)[0] if (magic == b"ustar\x00" and version == b"00") else b""
             try:
-                name_s = name_b.decode("utf-8", "strict")
-                prefix_s = prefix_b.decode("utf-8", "strict")
+                name_s = name_head.decode("utf-8", "strict")
+                prefix_s = prefix_head.decode("utf-8", "strict")
             except UnicodeDecodeError:
                 fail(f"Non-UTF-8 tar path in {tgz_path}")
             raw_path = f"{prefix_s}/{name_s}" if prefix_s else name_s
@@ -328,10 +335,15 @@ def parse_and_validate(tgz_path, strict_canonical=False):
         fail(f"Expected exactly 1 regular package/package.json in {tgz_path}")
     validate_package_json_policy(files["package/package.json"][1], tgz_path)
 
+    if strict_canonical:
+        expected_tar = build_canonical_tar(tgz_path, all_dirs, files)
+        if raw_tar != expected_tar:
+            fail(f"Tar stream is not byte-identical to canonical USTAR output in {tgz_path}")
+
     return all_dirs, files
 
 
-def write_canonical(tgz_path, all_dirs, files):
+def build_canonical_tar(tgz_path, all_dirs, files):
     entries = []
     for d in all_dirs:
         entries.append((d, True, 0o755, b""))
@@ -361,13 +373,17 @@ def write_canonical(tgz_path, all_dirs, files):
             if rem:
                 tar_buf.write(b"\x00" * (512 - rem))
     tar_buf.write(b"\x00" * 1024)
+    return tar_buf.getvalue()
 
+
+def write_canonical(tgz_path, all_dirs, files):
+    tar_bytes = build_canonical_tar(tgz_path, all_dirs, files)
     parent = os.path.dirname(os.path.abspath(tgz_path))
     fd, tmp_path = tempfile.mkstemp(prefix=".canon-", suffix=".tgz", dir=parent)
     try:
         with os.fdopen(fd, "wb") as raw_f:
             with gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, mtime=0, compresslevel=9) as gz:
-                gz.write(tar_buf.getvalue())
+                gz.write(tar_bytes)
         os.replace(tmp_path, tgz_path)
     except Exception:
         if os.path.exists(tmp_path):
