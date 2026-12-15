@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
-# canonicalize-npm.sh <file-or-dir>...: strictly validates each npm .tgz raw gzip/tar stream against
-# parser-differential attacks (multi-member gzip, trailing bytes, lone-zero-block smuggling, GNU sparse /
-# conflicting PAX headers, symlinks, case/NFD collisions) and atomically rewrites it as a deterministic
-# pure-USTAR canonical .tgz before provenance attestation and npm publish.
+# canonicalize-npm.sh [--print-package-json <tgz> | <file-or-dir>...]:
+# Strictly validates each npm .tgz raw gzip/tar stream against parser-differential attacks (multi-member gzip,
+# trailing bytes, lone-zero-block smuggling, non-USTAR headers/checksums, GNU sparse / conflicting PAX headers,
+# symlinks, case/NFD collisions, binding.gyp / bundled node_modules / gypfile / bundleDependencies) and:
+# - in default mode, atomically rewrites each tarball as a deterministic pure-USTAR canonical .tgz and re-verifies it;
+# - in --print-package-json <tgz> mode, enforces strict canonical USTAR format and writes verified package/package.json bytes to stdout.
 . "$(dirname "$0")/lib.sh"
 
-[ "$#" -gt 0 ] || die "Usage: canonicalize-npm.sh <tgz-or-dir>..."
+[ "$#" -gt 0 ] || die "Usage: canonicalize-npm.sh --print-package-json <tgz> | <tgz-or-dir>..."
 
-python3 - "$@" <<'PY' || die "npm tarball canonicalization failed"
+python3 - "$@" <<'PY' || die "npm tarball validation/canonicalization failed"
 import glob
 import gzip
 import io
+import json
 import os
+import re
 import sys
 import tarfile
 import tempfile
@@ -22,6 +26,7 @@ ZERO_BLOCK = b"\x00" * 512
 MAX_TAR_BYTES = 1024 * 1024 * 1024
 ALLOWED_PAX_KEYS = frozenset({"path", "mtime", "atime", "ctime", "size", "uid", "gid", "uname", "gname"})
 BAD_UNICODE_CATS = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
+STRICT_CHECKSUM_RE = re.compile(rb"^[0-7]{6}\x00 $")
 
 
 def fail(msg):
@@ -42,12 +47,22 @@ def parse_octal(field, label, path):
     return int(s, 8)
 
 
-def verify_checksum(block, path):
-    chk_raw = block[148:156].rstrip(b"\x00 ").lstrip(b" ")
-    if not chk_raw or not all(48 <= b <= 55 for b in chk_raw):
-        fail(f"Invalid tar checksum field in {path}")
-    expected = int(chk_raw, 8)
+def verify_checksum(block, path, strict_canonical=False):
+    chk_field = block[148:156]
+    if strict_canonical:
+        if not STRICT_CHECKSUM_RE.fullmatch(chk_field):
+            fail(f"Non-canonical tar checksum field in {path}: {chk_field!r}")
+        expected = int(chk_field[:6], 8)
+    else:
+        chk_raw = chk_field.rstrip(b"\x00 ").lstrip(b" ")
+        if not chk_raw or not all(48 <= b <= 55 for b in chk_raw):
+            fail(f"Invalid tar checksum field in {path}")
+        expected = int(chk_raw, 8)
     unsigned_sum = sum(block[:148]) + 8 * 32 + sum(block[156:])
+    if strict_canonical:
+        if expected != unsigned_sum:
+            fail(f"Canonical tar header checksum mismatch in {path}: got {expected}, computed {unsigned_sum}")
+        return
     signed_sum = (
         sum(b if b < 128 else b - 256 for b in block[:148])
         + 8 * 32
@@ -110,7 +125,27 @@ def validate_path(raw_path, is_dir, path):
         fail(f"Unsafe tar path segment in {path}: {raw_path!r}")
     if parts[0] != "package":
         fail(f"Tar entry outside package/ in {path}: {raw_path!r}")
+    parts_folded = [fold(p) for p in parts]
+    if len(parts_folded) == 2 and parts_folded[1] == "binding.gyp":
+        fail(f"Disallowed native gypfile entry '{norm}' in {path}")
+    if len(parts_folded) >= 2 and parts_folded[1] == "node_modules":
+        fail(f"Disallowed bundled node_modules entry '{norm}' in {path}")
     return norm
+
+
+def validate_package_json_policy(raw_bytes, path):
+    try:
+        pkg = json.loads(raw_bytes.decode("utf-8", "strict"))
+    except Exception as exc:
+        fail(f"Invalid package/package.json JSON in {path}: {exc}")
+    if not isinstance(pkg, dict):
+        fail(f"Expected JSON object in package/package.json of {path}")
+    if pkg.get("gypfile"):
+        fail(f"Disallowed gypfile setting in package/package.json of {path}")
+    for key in ("bundleDependencies", "bundledDependencies"):
+        val = pkg.get(key)
+        if val is not None and val is not False and val != []:
+            fail(f"Disallowed non-empty {key} in package/package.json of {path}")
 
 
 def decompress_single_gzip(tgz_path):
@@ -164,11 +199,19 @@ def parse_and_validate(tgz_path, strict_canonical=False):
             saw_eof = True
             break
 
-        verify_checksum(block, tgz_path)
+        verify_checksum(block, tgz_path, strict_canonical=strict_canonical)
         header_size = parse_octal(block[124:136], "size", tgz_path)
         mode = parse_octal(block[100:108], "mode", tgz_path)
         typeflag = block[156:157]
+        magic = block[257:263]
+        version = block[263:265]
         offset += 512
+
+        if strict_canonical:
+            if magic != b"ustar\x00":
+                fail(f"Disallowed canonical tar magic {magic!r} in {tgz_path}")
+            if version != b"00":
+                fail(f"Disallowed canonical tar version {version!r} in {tgz_path}")
 
         if typeflag == b"x":
             if strict_canonical:
@@ -234,8 +277,7 @@ def parse_and_validate(tgz_path, strict_canonical=False):
             raw_path = pending_longname
         else:
             name_b = block[0:100].split(b"\x00", 1)[0]
-            magic = block[257:263]
-            prefix_b = block[345:500].split(b"\x00", 1)[0] if magic in (b"ustar\x00", b"ustar ") else b""
+            prefix_b = block[345:500].split(b"\x00", 1)[0] if (magic == b"ustar\x00" and version == b"00") else b""
             try:
                 name_s = name_b.decode("utf-8", "strict")
                 prefix_s = prefix_b.decode("utf-8", "strict")
@@ -284,6 +326,7 @@ def parse_and_validate(tgz_path, strict_canonical=False):
 
     if "package/package.json" not in files:
         fail(f"Expected exactly 1 regular package/package.json in {tgz_path}")
+    validate_package_json_policy(files["package/package.json"][1], tgz_path)
 
     return all_dirs, files
 
@@ -332,8 +375,17 @@ def write_canonical(tgz_path, all_dirs, files):
         raise
 
 
+if sys.argv[1] == "--print-package-json":
+    if len(sys.argv) != 3 or not os.path.isfile(sys.argv[2]):
+        fail("Usage: canonicalize-npm.sh --print-package-json <tgz>")
+    _, files = parse_and_validate(sys.argv[2], strict_canonical=True)
+    sys.stdout.buffer.write(files["package/package.json"][1])
+    sys.exit(0)
+
 targets = []
 for arg in sys.argv[1:]:
+    if arg.startswith("--"):
+        fail(f"Unknown option: {arg}")
     if os.path.isdir(arg):
         targets.extend(sorted(glob.glob(os.path.join(arg, "*.tgz"))))
     elif os.path.isfile(arg):

@@ -456,7 +456,7 @@ fi
 
 identity=- timestamp=--timestamp=none keychain_args=()
 if ! dry_run; then
-  identity=$(security find-identity -v -p codesigning build.keychain | sed -n 's/.*"(Developer ID Application:.*)"/\1/p' | head -n 1)
+  identity=$(security find-identity -v -p codesigning build.keychain | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -n 1)
   [ -n "$identity" ] || die "Developer ID Application identity not found in build.keychain"
   timestamp=--timestamp
   keychain_args=(--keychain build.keychain)

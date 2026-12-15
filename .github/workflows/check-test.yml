@@ -252,6 +252,7 @@ jobs:
           pattern: check-web
           digests: check-web=${{ needs.build-web.outputs.digest }}
           require-digests: "true"
+          expected-count: "1"
 
       - name: Verify compiled service lifecycle
         timeout-minutes: 10

@@ -56,12 +56,30 @@ jobs:
     strategy:
       matrix:
         include:
-          - { target: linux-x64, os: linux, arch: x64, host: blacksmith-16vcpu-ubuntu-2404 }
-          - { target: linux-arm64, os: linux, arch: arm64, host: blacksmith-16vcpu-ubuntu-2404-arm }
-          - { target: macos-arm64, os: macos, arch: arm64, host: blacksmith-6vcpu-macos-26 }
-          - { target: macos-x64, os: macos, arch: x64, host: blacksmith-6vcpu-macos-26 }
-          - { target: windows-x64, os: windows, arch: x64, host: blacksmith-8vcpu-windows-2025 }
-          - { target: windows-arm64, os: windows, arch: arm64, host: blacksmith-8vcpu-windows-2025 }
+          - target: linux-x64
+            os: linux
+            arch: x64
+            host: blacksmith-16vcpu-ubuntu-2404
+          - target: linux-arm64
+            os: linux
+            arch: arm64
+            host: blacksmith-16vcpu-ubuntu-2404-arm
+          - target: macos-arm64
+            os: macos
+            arch: arm64
+            host: blacksmith-6vcpu-macos-26
+          - target: macos-x64
+            os: macos
+            arch: x64
+            host: blacksmith-6vcpu-macos-26
+          - target: windows-x64
+            os: windows
+            arch: x64
+            host: blacksmith-8vcpu-windows-2025
+          - target: windows-arm64
+            os: windows
+            arch: arm64
+            host: blacksmith-8vcpu-windows-2025
     runs-on: ${{ matrix.host }}
     timeout-minutes: 90
     outputs:

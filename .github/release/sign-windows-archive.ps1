@@ -131,6 +131,7 @@ if ($Mode -eq 'UnpackDesktop') {
       $meta = $tvEntries[$i]
       $entryPath = $tEntries[$i]
       if ($meta[0] -notin @('-', 'd')) { throw "Refusing non-regular tar entry in ${tgz}: $meta" }
+      if ($meta.Contains(' link to ')) { throw "Refusing tar hardlink entry in ${tgz}: $meta" }
       if ($entryPath.StartsWith('/') -or $entryPath.StartsWith('\') -or $entryPath.Contains('\') -or $entryPath.Contains(':')) {
         throw "Refusing unsafe tar path in ${tgz}: $entryPath"
       }

@@ -377,7 +377,12 @@ validate_cli_tarball() {
   fi
   if ! awk -v expected_path="$expected_bin" -v tgz="$tgz" '
     function fail(msg) { print "::error::" msg " in " tgz > "/dev/stderr"; bad = 1; exit 1 }
-    FNR == NR { types[FNR] = substr($0, 1, 1); tv_n = FNR; next }
+    FNR == NR {
+      if (index($0, " link to ") > 0) fail("Disallowed tar hardlink entry: " $0)
+      types[FNR] = substr($0, 1, 1)
+      tv_n = FNR
+      next
+    }
     {
       t_n = FNR
       path = $0
@@ -392,11 +397,31 @@ validate_cli_tarball() {
       if (norm != "package" && index(norm, "package/") != 1) fail("Tar entry outside package/: " path)
       if (("/" norm "/") ~ /\/\/|\/\.\.?\//) fail("Unsafe tar path segment: " path)
       folded = tolower(norm)
+      upper = toupper(norm)
       exp_folded = tolower(expected_path)
-      if (folded in seen) fail("Duplicate or case-colliding tar entry: " path)
+      exp_upper = toupper(expected_path)
+      if ((folded in seen) || (upper in seen_upper)) fail("Duplicate or case-colliding tar entry: " path)
       seen[folded] = t
-      if (index(folded, exp_folded "/") == 1) fail("Prefix-colliding tar entry: " path)
-      if (folded == exp_folded) {
+      seen_upper[upper] = t
+      if (index(folded, exp_folded "/") == 1 || index(upper, exp_upper "/") == 1) fail("Prefix-colliding tar entry: " path)
+      if (t == "d") {
+        if ((folded in dirs_lo) && dirs_lo[folded] != norm) fail("Case-colliding directory: " path " vs " dirs_lo[folded])
+        if ((upper in dirs_up) && dirs_up[upper] != norm) fail("Case-colliding directory: " path " vs " dirs_up[upper])
+        dirs_lo[folded] = norm
+        dirs_up[upper] = norm
+      }
+      n_parts = split(norm, parts, "/")
+      anc = ""
+      for (i = 1; i < n_parts; i++) {
+        anc = (i == 1) ? parts[i] : anc "/" parts[i]
+        anc_lo = tolower(anc)
+        anc_up = toupper(anc)
+        if ((anc_lo in dirs_lo) && dirs_lo[anc_lo] != anc) fail("Case-colliding parent directory: " anc " vs " dirs_lo[anc_lo])
+        if ((anc_up in dirs_up) && dirs_up[anc_up] != anc) fail("Case-colliding parent directory: " anc " vs " dirs_up[anc_up])
+        dirs_lo[anc_lo] = anc
+        dirs_up[anc_up] = anc
+      }
+      if (folded == exp_folded || upper == exp_upper) {
         if (norm != expected_path) fail("Case-variant CLI binary entry: " path)
         if (t != "-") fail("Expected regular file for " expected_path ": " path)
         matches++
@@ -406,10 +431,16 @@ validate_cli_tarball() {
       if (bad) exit 1
       if (tv_n == 0 || tv_n != t_n) fail("Invalid or mismatched tar listing counts")
       if (matches != 1) fail("Expected exactly 1 " expected_path " entry (found " matches + 0 ")")
-      n = split(tolower(expected_path), parts, "/")
+      for (d in dirs_lo) {
+        if ((d in seen) && seen[d] != "d") fail("Tar entry nested under non-directory: " dirs_lo[d])
+      }
+      for (d in dirs_up) {
+        if ((d in seen_upper) && seen_upper[d] != "d") fail("Tar entry nested under non-directory: " dirs_up[d])
+      }
+      n = split(tolower(expected_path), exp_parts, "/")
       cur = ""
       for (i = 1; i < n; i++) {
-        cur = (i == 1) ? parts[i] : cur "/" parts[i]
+        cur = (i == 1) ? exp_parts[i] : cur "/" exp_parts[i]
         if ((cur in seen) && seen[cur] != "d") fail("Ancestor of " expected_path " is not a directory: " cur)
       }
     }

@@ -133,4 +133,4 @@ An office engine release version is `<betteroffice>-<OFFICE_ENGINE_REVISION>` (`
 - The `release` environment holds only non-secret identifiers (`AZURE_*` and Apple notary IDs); repository and environment secrets stay empty.
 - The release service authorizes publishes via GitHub OIDC restricted to `anomalyco/opencode`, `.github/workflows/release.yml`, `refs/heads/dev`, and the `release` environment (wired as part of the unified Rune desktop release pipeline).
 - Changes to `.github/` require code-owner approval (`.github/CODEOWNERS`).
-- PR builds are never signed with release credentials. Their macOS app is ad-hoc signed.
+- Dry-run rehearsals are never signed with release credentials. Their macOS app is ad-hoc signed.

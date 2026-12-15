@@ -35,6 +35,8 @@ trap 'rm -rf "$work"' EXIT
 
 cmd_set_staging() {
   [ "$OPENCODE_CHANNEL" = latest ] || die "--set-staging is only allowed on OPENCODE_CHANNEL=latest"
+  # Note: workflow concurrency serializes set-staging per channel, but atomic CAS (expected_time_updated)
+  # belongs in a separate services/update PR (out of scope here).
   local live="$work/live.json" status live_ver updated
   status=$(fetch_url "$feed_url" "$live")
   [ "$status" = 200 ] || die "Could not fetch live latest desktop feed (HTTP $status)"

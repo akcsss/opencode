@@ -74,40 +74,59 @@ tag="v$OPENCODE_VERSION"
 latest=false
 if [ "$OPENCODE_CHANNEL" = latest ]; then latest=true; fi
 
+build_expected_assets() {
+  shopt -s nullglob
+  local f h
+  for f in "$assets"/*; do
+    [ -f "$f" ] || continue
+    h=$(sha256 "$f" | cut -c1-64) || die "Failed to hash $f"
+    jq -n --arg name "$(basename "$f")" --argjson size "$(size "$f")" --arg digest "sha256:$h" '{name: $name, size: $size, digest: $digest}'
+  done | jq -cs '.'
+}
+
+verify_release_assets() {
+  local label=$1 json=$2 expected_json=$3 mismatch
+  mismatch=$(jq -r --argjson expected "$expected_json" '
+    if (.assets | type) != "array" then "malformed .assets"
+    elif (.assets | all(type == "object" and (.name | type) == "string" and (.size | type) == "number") | not) then "malformed .assets entry"
+    elif ($expected | length) <= 1 then "no staged release assets"
+    elif ($expected | map(.name) | index("SHA256SUMS")) == null then "missing local SHA256SUMS"
+    elif (.assets | map(.name) | index("SHA256SUMS")) == null then "missing remote SHA256SUMS"
+    else
+      (.assets | map(.name)) as $rnames
+      | ($expected | map(.name)) as $enames
+      | (.assets | map({key: .name, value: {size: .size, digest: (.digest // "")}}) | from_entries) as $remote
+      | ($expected | map({key: .name, value: .}) | from_entries) as $exp_map
+      | [
+          (if ($rnames | length) != ($rnames | unique | length) then "duplicate-remote-asset" else empty end),
+          (if ($rnames | length) != ($enames | length) then "count(remote=\($rnames | length),local=\($enames | length))" else empty end),
+          ($rnames[] | . as $n | select($exp_map | has($n) | not) | "unexpected:\($n)"),
+          ($expected[] | . as $e |
+            if ($remote | has($e.name) | not) then "missing:\($e.name)"
+            elif $remote[$e.name].size != $e.size then "size:\($e.name)(remote=\($remote[$e.name].size),local=\($e.size))"
+            elif $remote[$e.name].digest != $e.digest then "digest:\($e.name)(remote=\($remote[$e.name].digest),local=\($e.digest))"
+            else empty end
+          )
+        ] | join(", ")
+    end
+  ' <<< "$json" | tr -d '\r') || die "Could not verify assets on $label GitHub release $tag"
+  [ -z "$mismatch" ] || die "$label GitHub release $tag does not match staged assets: $mismatch"
+}
+
+expected=$(build_expected_assets)
 view_rc=0
 release_json=$(gh release view "$tag" --json isDraft,assets 2>"$assets.err") || view_rc=$?
 if [ "$view_rc" = 0 ]; then
   is_draft=$(jq -er 'if (.isDraft | type) == "boolean" then (.isDraft | tostring) else error("missing isDraft") end' <<< "$release_json" | tr -d '\r') ||
     die "Could not parse release state for $tag"
   if [ "$is_draft" = false ]; then
-    expected=$(
-      shopt -s nullglob
-      for f in "$assets"/*; do
-        [ -f "$f" ] || continue
-        h=$(sha256 "$f" | cut -c1-64) || die "Failed to hash $f"
-        jq -n --arg name "$(basename "$f")" --argjson size "$(size "$f")" --arg digest "sha256:$h" '{name: $name, size: $size, digest: $digest}'
-      done | jq -cs '.'
-    )
-    mismatch=$(jq -r --argjson expected "$expected" '
-      if (.assets | type) != "array" then "malformed .assets"
-      elif (.assets | all(type == "object" and (.name | type) == "string" and (.size | type) == "number") | not) then "malformed .assets entry"
-      elif ($expected | length) <= 1 then "no staged release assets"
-      elif ($expected | map(.name) | index("SHA256SUMS")) == null then "missing local SHA256SUMS"
-      elif (.assets | map(.name) | index("SHA256SUMS")) == null then "missing remote SHA256SUMS"
-      else
-        (.assets | map({key: .name, value: {size: .size, digest: (.digest // "")}}) | from_entries) as $remote
-        | [ $expected[] | . as $e |
-            if ($remote | has($e.name) | not) then "missing:\($e.name)"
-            elif $remote[$e.name].size != $e.size then "size:\($e.name)(remote=\($remote[$e.name].size),local=\($e.size))"
-            elif $remote[$e.name].digest != $e.digest then "digest:\($e.name)(remote=\($remote[$e.name].digest),local=\($e.digest))"
-            else empty end
-          ] | join(", ")
-      end
-    ' <<< "$release_json" | tr -d '\r') || die "Could not verify assets on published release $tag"
-    [ -z "$mismatch" ] || die "Published immutable GitHub release $tag does not match staged assets: $mismatch"
-    echo "already published immutable GitHub release $tag (all asset sizes and sha256 digests verified)"
+    verify_release_assets "Published immutable" "$release_json" "$expected"
+    echo "already published immutable GitHub release $tag (exact asset set, sizes, and sha256 digests verified)"
     exit 0
   fi
+  # Delete any stale draft release so no pre-existing unverified assets, title, or notes survive into the immutable release.
+  gh release delete "$tag" --yes
+  gh release create "$tag" --draft --verify-tag --latest=false --title "$tag" --notes-file "$assets.md"
 else
   view_err=$(cat "$assets.err" 2>/dev/null || true)
   if (shopt -s nocasematch; [[ "$view_err $release_json" == *"release not found"* || "$view_err $release_json" == *"http 404"* ]]); then
@@ -117,4 +136,6 @@ else
   fi
 fi
 gh release upload "$tag" "$assets"/* --clobber
+draft_json=$(gh release view "$tag" --json assets) || die "Could not inspect draft GitHub release $tag after upload"
+verify_release_assets "Draft" "$draft_json" "$expected"
 gh release edit "$tag" --draft=false --latest="$latest"

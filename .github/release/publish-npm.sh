@@ -9,161 +9,10 @@ npm_dir=$1
 shift
 expected=$(npm_expected_packages "$OPENCODE_CHANNEL")
 
-# Validates a canonical npm .tgz directly at the raw gzip + 512-byte tar stream layer (immune to GNU tar vs
-# node-tar/pacote parser differentials) and writes the single verified package/package.json bytes to stdout.
+# Validates a canonical npm .tgz via the single strict USTAR verifier in canonicalize-npm.sh
+# and writes the single verified package/package.json bytes to stdout.
 read_verified_package_json() {
-  local file=$1
-  python3 - "$file" <<'PY' || die "Strict npm tarball validation failed: $file"
-import sys
-import unicodedata
-import zlib
-
-ZERO_BLOCK = b"\x00" * 512
-MAX_TAR_BYTES = 1024 * 1024 * 1024
-BAD_UNICODE_CATS = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
-tgz_path = sys.argv[1]
-
-
-def fail(msg):
-    sys.stderr.write(f"::error::{msg}\n")
-    sys.exit(1)
-
-
-def fold(p):
-    return unicodedata.normalize("NFD", p).casefold()
-
-
-def parse_octal(field, label):
-    s = field.rstrip(b"\x00 ").lstrip(b" ")
-    if not s:
-        return 0
-    if not all(48 <= b <= 55 for b in s):
-        fail(f"Non-octal tar {label} in {tgz_path}: {field!r}")
-    return int(s, 8)
-
-
-def verify_checksum(block):
-    chk_raw = block[148:156].rstrip(b"\x00 ").lstrip(b" ")
-    if not chk_raw or not all(48 <= b <= 55 for b in chk_raw):
-        fail(f"Invalid tar checksum field in {tgz_path}")
-    expected_chk = int(chk_raw, 8)
-    unsigned_sum = sum(block[:148]) + 8 * 32 + sum(block[156:])
-    signed_sum = (
-        sum(b if b < 128 else b - 256 for b in block[:148])
-        + 8 * 32
-        + sum(b if b < 128 else b - 256 for b in block[156:])
-    )
-    if expected_chk != unsigned_sum and expected_chk != signed_sum:
-        fail(f"Tar header checksum mismatch in {tgz_path}")
-
-
-with open(tgz_path, "rb") as f:
-    raw_gz = f.read()
-if not raw_gz:
-    fail(f"Empty tarball: {tgz_path}")
-
-d = zlib.decompressobj(16 + zlib.MAX_WBITS)
-try:
-    raw_tar = d.decompress(raw_gz, MAX_TAR_BYTES + 1)
-    if d.unconsumed_tail or len(raw_tar) > MAX_TAR_BYTES:
-        fail(f"Tarball exceeds maximum uncompressed size in {tgz_path}")
-    raw_tar += d.flush()
-except zlib.error as exc:
-    fail(f"Corrupt gzip stream in {tgz_path}: {exc}")
-if not d.eof or d.unused_data != b"":
-    fail(f"Non-single-member gzip or trailing bytes in {tgz_path}")
-if len(raw_tar) < 1024 or (len(raw_tar) % 512) != 0:
-    fail(f"Invalid tar stream length in {tgz_path}")
-
-n = len(raw_tar)
-offset = 0
-saw_eof = False
-seen_folded = {}
-dir_folded = {}
-pkg_json_bytes = None
-
-while offset < n:
-    block = raw_tar[offset : offset + 512]
-    if block == ZERO_BLOCK:
-        rem = raw_tar[offset:]
-        if rem != b"\x00" * len(rem) or len(rem) < 1024:
-            fail(f"Invalid tar EOF trailer or trailing data after zero block in {tgz_path}")
-        saw_eof = True
-        break
-
-    verify_checksum(block)
-    typeflag = block[156:157]
-    if typeflag not in (b"0", b"5"):
-        fail(f"Disallowed tar typeflag {typeflag!r} in {tgz_path} (expected canonical 0/5 only)")
-    is_dir = typeflag == b"5"
-    size = parse_octal(block[124:136], "size")
-    if is_dir and size != 0:
-        fail(f"Directory entry has non-zero size in {tgz_path}")
-
-    name_b = block[0:100].split(b"\x00", 1)[0]
-    magic = block[257:263]
-    prefix_b = block[345:500].split(b"\x00", 1)[0] if magic in (b"ustar\x00", b"ustar ") else b""
-    try:
-        name_s = name_b.decode("utf-8", "strict")
-        prefix_s = prefix_b.decode("utf-8", "strict")
-    except UnicodeDecodeError:
-        fail(f"Non-UTF-8 tar path in {tgz_path}")
-    raw_path = f"{prefix_s}/{name_s}" if prefix_s else name_s
-
-    offset += 512
-    padded = ((size + 511) // 512) * 512
-    if offset + padded > n:
-        fail(f"Truncated tar member data in {tgz_path}")
-    data = raw_tar[offset : offset + size]
-    if raw_tar[offset + size : offset + padded] != b"\x00" * (padded - size):
-        fail(f"Non-zero tar block padding in {tgz_path}")
-    offset += padded
-
-    if not raw_path or "\x00" in raw_path or "\\" in raw_path or raw_path.startswith("/"):
-        fail(f"Unsafe tar path in {tgz_path}: {raw_path!r}")
-    for ch in raw_path:
-        if unicodedata.category(ch) in BAD_UNICODE_CATS:
-            fail(f"Disallowed Unicode character in {tgz_path}: {raw_path!r}")
-    if is_dir:
-        if raw_path.endswith("//"):
-            fail(f"Unsafe trailing slashes in {tgz_path}: {raw_path!r}")
-        norm = raw_path[:-1] if raw_path.endswith("/") else raw_path
-    else:
-        if raw_path.endswith("/"):
-            fail(f"Regular file ends with slash in {tgz_path}: {raw_path!r}")
-        norm = raw_path
-    parts = norm.split("/")
-    if any(p in ("", ".", "..") for p in parts) or parts[0] != "package":
-        fail(f"Unsafe tar path outside package/ in {tgz_path}: {raw_path!r}")
-
-    folded = fold(norm)
-    if folded in seen_folded:
-        fail(f"Duplicate or case/NFD-colliding tar entry in {tgz_path}: {norm!r}")
-    seen_folded[folded] = (is_dir, norm)
-    if is_dir:
-        dir_folded[folded] = norm
-    elif norm == "package/package.json":
-        pkg_json_bytes = data
-
-if not saw_eof:
-    fail(f"Missing tar EOF zero blocks in {tgz_path}")
-
-for is_dir, norm in seen_folded.values():
-    parts = norm.split("/")
-    for i in range(1, len(parts)):
-        anc = "/".join(parts[:i])
-        anc_f = fold(anc)
-        if anc_f in seen_folded and not seen_folded[anc_f][0]:
-            fail(f"Tar entry '{norm}' is nested under regular file in {tgz_path}")
-        if anc_f in dir_folded and dir_folded[anc_f] != anc:
-            fail(f"Case/NFD-colliding parent directory '{anc}' in {tgz_path}")
-        dir_folded[anc_f] = anc
-
-if pkg_json_bytes is None:
-    fail(f"Missing regular package/package.json in {tgz_path}")
-
-sys.stdout.buffer.write(pkg_json_bytes)
-PY
+  bash "$release_dir/canonicalize-npm.sh" --print-package-json "$1"
 }
 
 shopt -s nullglob
@@ -189,9 +38,12 @@ for file in ${files[@]+"${files[@]}"}; do
   manifest_tsv=$(read_verified_package_json "$file" |
     jq -ser 'if length != 1 then error("expected single package.json") else .[0] |
       [.name, .version, ((.publishConfig // {}) | keys - ["access"] | length > 0),
-       ((.scripts // {}) | (has("preinstall") or has("install") or has("postinstall")))] | @tsv end' | tr -d '\r') ||
+       ((.scripts // {}) | (has("preinstall") or has("install") or has("postinstall"))),
+       ((.gypfile // false) != false),
+       (((.bundleDependencies // false) != false and (.bundleDependencies // []) != [])
+        or ((.bundledDependencies // false) != false and (.bundledDependencies // []) != []))] | @tsv end' | tr -d '\r') ||
     die "Failed to parse single package/package.json from $file"
-  IFS=$'\t' read -r name version config install <<< "$manifest_tsv"
+  IFS=$'\t' read -r name version config install gypfile bundled <<< "$manifest_tsv"
   # shellcheck disable=SC2086 # $expected is a word list
   printf '%s\n' $expected | grep -qxF -- "$name" || die "Unexpected package $name in $file"
   # The signed copy of a macOS or Windows CLI package replaces the unsigned one from the build.
@@ -202,6 +54,8 @@ for file in ${files[@]+"${files[@]}"}; do
   [ "$version" = "$OPENCODE_VERSION" ] || die "$name has version $version, expected $OPENCODE_VERSION"
   [ "$config" = false ] || die "$name sets publishConfig beyond access"
   [ "$install" = false ] || [ "$name" = @opencode/cli ] || [ "$name" = @opencode/cli-node ] || die "$name has an install script"
+  [ "$gypfile" = false ] || die "$name enables gypfile"
+  [ "$bundled" = false ] || die "$name declares bundleDependencies/bundledDependencies"
   printf '%s\t%s\n' "$name" "$file" >> "$list"
 done
 for name in $expected; do cut -f1 "$list" | grep -qxF -- "$name" || die "Missing package $name"; done

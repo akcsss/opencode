@@ -462,11 +462,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: linux-arm64, host: blacksmith-8vcpu-ubuntu-2404-arm }
-          - { target: linux-x64, host: blacksmith-4vcpu-ubuntu-2404 }
-          - { target: darwin-arm64, host: blacksmith-6vcpu-macos-26 }
-          - { target: windows-arm64, host: blacksmith-4vcpu-windows-2025 }
-          - { target: windows-x64, host: blacksmith-4vcpu-windows-2025 }
+          - target: linux-arm64
+            host: blacksmith-8vcpu-ubuntu-2404-arm
+          - target: linux-x64
+            host: blacksmith-4vcpu-ubuntu-2404
+          - target: darwin-arm64
+            host: blacksmith-6vcpu-macos-26
+          - target: windows-arm64
+            host: blacksmith-4vcpu-windows-2025
+          - target: windows-x64
+            host: blacksmith-4vcpu-windows-2025
     runs-on: ${{ matrix.host }}
     env: *env
     outputs:
@@ -614,7 +619,7 @@ jobs:
       engine_digest_linux_arm64: ${{ needs.build-engines.outputs.digest_linux_arm64 }}
 
   # ---- Sign: release environment; only .github/release/ is checked out ----------------------------------------
-  # Pull requests and dry-runs run sign and publish jobs without an environment, so steps that need a secret skip or dry-run.
+  # Dry-runs run sign and publish jobs without an environment, so steps that need a secret skip or dry-run.
 
   # Signs the Windows helper executables (rg.exe, opencode-pty.exe) before build-cli and build-node embed them.
   sign-windows-helpers:
@@ -1012,8 +1017,12 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: macos, host: blacksmith-6vcpu-macos-26, art: sign-engines-macos-arm64 }
-          - { os: windows, host: blacksmith-4vcpu-windows-2025, art: sign-engines-windows }
+          - os: macos
+            host: blacksmith-6vcpu-macos-26
+            art: sign-engines-macos-arm64
+          - os: windows
+            host: blacksmith-4vcpu-windows-2025
+            art: sign-engines-windows
     runs-on: ${{ matrix.host }}
     timeout-minutes: 30
     permissions:
@@ -1419,6 +1428,9 @@ jobs:
     steps:
       - *checkout-release
       - *check-releaser
+      - name: Check live CLI feed for downgrade
+        if: needs.plan.outputs.dry_run != 'true'
+        run: bash .github/release/publish-cli.sh --check-downgrade
       - name: Set up Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
