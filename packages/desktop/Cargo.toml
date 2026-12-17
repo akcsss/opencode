@@ -273,9 +273,11 @@ opt-level = 0
 [profile.dev.package.pkg-config]
 opt-level = 0
 
-# Cold-path target crates in dev (never on per-frame layout/paint/scroll or JS runtime execution;
-# `psychoscript` and runtime `oxc_*` intentionally stay at -O2). `rune-update` covers cold
-# updater/installer/channel-check/unpack orchestration while compression crates stay at -O2.
+# Cold and low-frequency target crates in dev (no per-frame layout/paint/scroll inner loops or JS
+# runtime execution; `psychoscript` and runtime `oxc_*` intentionally stay at -O2). `rune-update`
+# runs only a lightweight `INGEST_LOCAL` scheduled poll (focus flag + non-blocking `try_recv` /
+# revision check) plus background updater/installer/channel-check/unpack orchestration, while
+# underlying compression, hashing, and delta crates stay at -O2.
 [profile.dev.package.rune-headless]
 opt-level = 0
 [profile.dev.package.rune-mermaid]
