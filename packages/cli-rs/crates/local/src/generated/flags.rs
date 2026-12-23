@@ -12,7 +12,6 @@ pub const FLAGS: &[&str] = &[
     "full_codemode",
     "subagent_join",
     "codemode_repl",
-    "codemode_shell_timeout",
     "codemode_agents",
     "machines",
     "home_memory",
